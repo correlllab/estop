@@ -22,6 +22,11 @@ except Exception:
 ARDUINO_UNO = (0x2341, 0x0043)
 
 
+def _usb_id(vid: Optional[int], pid: Optional[int]) -> str:
+    """Return a USB vendor and product number as the parameters take them, "any" for one not asked for."""
+    return ":".join("any" if part is None or part < 0 else str(part) for part in (vid, pid))
+
+
 def parse_estop_line(line: str) -> Optional[bool]:
     if line.startswith("ESTOP,"):
         value = line.split(",", 1)[1].strip()
@@ -91,6 +96,8 @@ class EstopSerialInterface:
 
         # None: unknown. SAFETY: never to be read or published as "not pressed".
         self.triggered = None
+        self._missing_text = ""  # the last "no estop box" warning, and when it was given
+        self._missing_at = 0.0
         self._raw_triggered = True
         self._pending_state: Optional[bool] = None
         self._pending_since = 0.0
@@ -197,6 +204,7 @@ class EstopSerialInterface:
         candidates = self._candidate_ports()
         if not candidates:
             self.plugged_in = False
+            self._report_missing([])
             self.next_connect_try = now + self.config.reconnect_interval_sec
             return
 
@@ -223,7 +231,45 @@ class EstopSerialInterface:
             return
 
         self.plugged_in = False
+        self._report_missing(candidates)
         self.next_connect_try = now + self.config.reconnect_interval_sec
+
+    def _report_missing(self, tried: list) -> None:
+        """
+        Say that no estop box was found, what was looked for, which ports were tried and which left alone.
+
+        Once per change and every 10 s, since this is asked every reconnect_interval_sec.
+        """
+        if self.config.serial_port.strip() and not self.config.allow_fallback_from_explicit_port:
+            wanted = f"serial_port {self.config.serial_port.strip()}"
+        elif self._filters_usb():
+            wanted = f"a USB device {_usb_id(self.config.usb_vid, self.config.usb_pid)}"
+            if self.config.serial_number:
+                wanted += f" with serial number {self.config.serial_number}"
+        else:
+            wanted = "any serial port that sends estop lines"
+        text = f"NO ESTOP BOX FOUND, looking for {wanted}. "
+        text += f"Without an answer: {', '.join(tried)}. " if tried else "None is plugged in. "
+        others = []
+        try:
+            opened = {os.path.realpath(port) for port in tried}
+            others = [
+                f"{info.device} ({_usb_id(info.vid, info.pid)} {info.product or info.description or ''})"
+                for info in (list_ports.comports() if list_ports is not None else [])
+                if info.vid is not None and os.path.realpath(info.device) not in opened
+            ]
+        except Exception:
+            pass
+        if others:
+            text += (
+                f"Not opened, another device: {', '.join(sorted(others))}. If one of them is the box, "
+                "set usb_vid and usb_pid to its numbers. "
+            )
+        text += "Until then the estop counts as pressed and unplugged."
+        now = time.monotonic()
+        if text != self._missing_text or now - self._missing_at >= 10.0:
+            self._missing_text, self._missing_at = text, now
+            self._log_error(text)
 
     def _open_and_probe(self, port: str):
         if "://" in port:

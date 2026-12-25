@@ -158,7 +158,8 @@ Without `serial_port` the node opens only ports of an Arduino UNO (`usb_vid` 902
 **It must not open other devices' ports:** opening one sets its baud rate, also under a program that
 is using it, and the H1-2's gripper boards then stop answering.
 
-- Another board in the box: give its `usb_vid` and `usb_pid`.
+- Another board in the box, say after a repair: the node logs `NO ESTOP BOX FOUND` when it starts and
+  every 10 s, with each port it left alone and its numbers. Give the box's as `usb_vid` and `usb_pid`.
 - More than one UNO on the computer: give the box's `serial_number`, or `serial_port` with its
   `/dev/serial/by-id/` name.
 - `usb_vid:=-1` and `usb_pid:=-1` without a `serial_number` try every serial port. Not with grippers connected.
