@@ -1,0 +1,142 @@
+"""
+Test what the reader says about the button in the first seconds, on a scripted serial port.
+
+FakeBox plays the Arduino Uno: opening its port restarts it, so it sends nothing for a while, then ESTOP,BOOT and the
+button every 20 ms. What it had sent before the restart may still lie in the computer's buffer.
+"""
+
+import time
+import types
+
+import pytest
+
+from estop import serial_interface
+from estop.serial_interface import EstopSerialConfig, EstopSerialInterface
+
+# estop_node's parameters
+CONFIG = dict(line_stale_timeout_sec=0.1, stale_connect_grace_sec=1.5, stale_reopen_timeout_sec=3.0,
+              state_debounce_sec=0.08)
+PRESSED, CLEAR = True, False
+
+
+class FakeBox:
+    """Stand in for serial.Serial on the box."""
+
+    def __init__(self, button, old=None, restart=0.6, late=0.0, silent=False):
+        """Open the port. button: a state, or a function of s since opening. old: the state its old lines tell, which
+        come up to late s after opening. restart: s of silence. silent: only BOOT comes."""
+        self.button = button if callable(button) else lambda _: button
+        self.opened, self.sent = time.monotonic(), 0
+        self.old = [] if old is None else [(k * late / 6, f'ESTOP,{int(old)}') for k in range(7)]
+        self.restart, self.silent, self.flushed_at, self.timeout = restart, silent, -1.0, 0.02
+
+    def _lines(self):
+        """Return every line sent until now and not flushed, as (s since opening, text)."""
+        now = time.monotonic() - self.opened
+        lines = [line for line in self.old if line[0] <= now]
+        if now >= self.restart:
+            lines.append((self.restart, 'ESTOP,BOOT'))
+            if not self.silent:
+                lines += [(t, f'ESTOP,{int(self.button(t))}') for t in
+                          (self.restart + 0.02 * k for k in range(1, int((now - self.restart) / 0.02) + 1))]
+        return [line for line in lines if line[0] > self.flushed_at]
+
+    @property
+    def in_waiting(self):
+        """Return the number of lines waiting."""
+        return max(0, len(self._lines()) - self.sent)
+
+    def readline(self):
+        """Return the next line, or nothing."""
+        lines = self._lines()
+        if self.sent >= len(lines):
+            return b''
+        self.sent += 1
+        return lines[self.sent - 1][1].encode() + b'\r\n'
+
+    def reset_input_buffer(self):
+        """Throw away what waits."""
+        self.flushed_at, self.sent = time.monotonic() - self.opened, 0
+
+    def close(self):
+        """Do nothing."""
+
+
+def _watch(monkeypatch, boxes, seconds):
+    """Return [(s, what estop_node publishes, or None)], one per change, from the first connect on."""
+    opened = []
+
+    def serial(*_, **__):
+        """Open the next box, the last one again and again."""
+        opened.append(boxes[min(len(opened), len(boxes) - 1)]())
+        return opened[-1]
+
+    monkeypatch.setattr(serial_interface, 'serial', types.SimpleNamespace(Serial=serial))
+    monkeypatch.setattr(serial_interface, 'list_ports', None)
+    start = time.monotonic()
+    reader = EstopSerialInterface(EstopSerialConfig(serial_port='/dev/box', **CONFIG))
+    seen = []
+    while time.monotonic() - start < seconds:
+        reader.tick()
+        now = reader.status(True)
+        if not seen or seen[-1][1] != now:
+            seen.append((time.monotonic() - start, now))
+        time.sleep(0.005)
+    return seen
+
+
+@pytest.mark.parametrize('restart', [0.3, 0.6, 1.2, 2.0])
+@pytest.mark.parametrize('old, late', [(None, 0.0), (CLEAR, 0.0), (CLEAR, 0.2), (PRESSED, 0.2)])
+@pytest.mark.parametrize('button', [PRESSED, CLEAR])
+def test_the_first_state_is_the_buttons_own(monkeypatch, button, old, late, restart):
+    """
+    SAFETY: a button pressed before the connect never reads as clear, whatever the box's old lines say.
+
+    Nothing is published until the box has restarted and told the button's state for state_debounce_sec.
+    """
+    seen = _watch(monkeypatch, [lambda: FakeBox(button, old, restart, late)], restart + 0.6)
+    assert [state for _, state in seen] == [None, (button, True)]
+    assert restart < seen[1][0] < restart + 0.3
+
+
+def test_a_button_pressed_during_the_restart_reads_as_pressed(monkeypatch):
+    """SAFETY: nor does one pressed between opening the port and the first line."""
+    seen = _watch(monkeypatch, [lambda: FakeBox(lambda t: t > 0.5, CLEAR, 0.6, 0.2)], 1.2)
+    assert [state for _, state in seen] == [None, (PRESSED, True)]
+
+
+def test_a_box_that_boots_and_says_nothing_is_unplugged(monkeypatch):
+    """SAFETY: such a box never reads as clear: nothing is said, then it counts as unplugged."""
+    seen = _watch(monkeypatch, [lambda: FakeBox(CLEAR, restart=0.3, silent=True)], 2.4)
+    assert [state for _, state in seen] == [None, (True, False)]
+
+
+def test_a_box_that_comes_back_pressed_never_reads_as_clear(monkeypatch):
+    """SAFETY: once the stream has stopped, the state from before is forgotten."""
+    def once():
+        """Return a box whose button is clear, and which falls silent 1.2 s after opening."""
+        box = FakeBox(CLEAR, restart=0.3)
+        lines = box._lines
+        box._lines = lambda: [line for line in lines() if line[0] < 1.2]
+        return box
+
+    seen = _watch(monkeypatch, [once, lambda: FakeBox(PRESSED, CLEAR, 0.3, 0.2)], 7.0)
+    states = [state for _, state in seen]
+    assert states[:3] == [None, (CLEAR, True), (True, False)]
+    assert (CLEAR, True) not in states[3:] and states[-1] == (PRESSED, True)
+
+
+def test_a_press_while_it_runs_is_told_within_the_debounce_time(monkeypatch):
+    """SAFETY: a press in normal running is published after state_debounce_sec, and so is its release."""
+    seen = _watch(monkeypatch, [lambda: FakeBox(lambda t: 1.0 < t < 1.6, restart=0.3)], 2.1)
+    assert [state for _, state in seen] == [None, (CLEAR, True), (PRESSED, True), (CLEAR, True)]
+    assert 1.0 < seen[2][0] < 1.15 and 1.6 < seen[3][0] < 1.75
+
+
+def test_a_box_that_is_not_there_is_unplugged(monkeypatch):
+    """SAFETY: without a port the first answer is already unplugged and triggered."""
+    def none():
+        """Fail as serial.Serial does without the device."""
+        raise OSError('no such port')
+
+    assert [state for _, state in _watch(monkeypatch, [none], 0.3)] == [(True, False)]
