@@ -153,12 +153,16 @@ This script is fully outside ROS 2 (no `ros2 run`, no workspace sourcing).
 
 The node now supports robust matching with probe validation so it does not attach to the wrong serial device.
 
-Recommended order:
+Without `serial_port` the node opens only ports of an Arduino UNO (`usb_vid` 9025, `usb_pid`
+67; 0x2341 and 0x0043), and accepts one that emits `ESTOP,BOOT` or `ESTOP,0|1` (`require_estop_signature`).
+**It must not open other devices' ports:** opening one sets its baud rate, also under a program that
+is using it, and the H1-2's gripper boards then stop answering.
 
-1. Use `/dev/serial/by-id/*` if available.
-2. Set exact USB `serial_number` if your adapter exposes one.
-3. Optionally constrain by `usb_vid` and `usb_pid`.
-4. Keep `require_estop_signature=true` so the node only accepts devices emitting `ESTOP,BOOT` or `ESTOP,0|1`.
+- Another board in the box, say after a repair: the node logs `NO ESTOP BOX FOUND` when it starts and
+  every 10 s, with each port it left alone and its numbers. Give the box's as `usb_vid` and `usb_pid`.
+- More than one UNO on the computer: give the box's `serial_number`, or `serial_port` with its
+  `/dev/serial/by-id/` name.
+- `usb_vid:=-1` and `usb_pid:=-1` without a `serial_number` try every serial port. Not with grippers connected.
 
 Defaults tuned for unplug/replug robustness:
 
@@ -177,13 +181,13 @@ ros2 run estop estop_node --ros-args \
   -p require_estop_signature:=true
 ```
 
-or auto-discovery with USB filters:
+or auto-discovery of another board (decimal ids):
 
 ```bash
 ros2 run estop estop_node --ros-args \
   -p serial_port:="" \
-  -p usb_vid:=9025 \
-  -p usb_pid:=67 \
+  -p usb_vid:=6790 \
+  -p usb_pid:=29987 \
   -p require_estop_signature:=true
 ```
 

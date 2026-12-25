@@ -1,5 +1,5 @@
 """
-Test what the reader says about the button in the first seconds, on a scripted serial port.
+Test what the reader says about the button in the first seconds, and which ports it opens, on scripted ports.
 
 FakeBox plays the Arduino Uno: opening its port restarts it, so it sends nothing for a while, then ESTOP,BOOT and the
 button every 20 ms. What it had sent before the restart may still lie in the computer's buffer.
@@ -140,3 +140,91 @@ def test_a_box_that_is_not_there_is_unplugged(monkeypatch):
         raise OSError('no such port')
 
     assert [state for _, state in _watch(monkeypatch, [none], 0.3)] == [(True, False)]
+
+
+UNO, OPENRB = (0x2341, 0x0043, '5533'), (0x2F5D, 0x2202, 'B093')
+
+
+@pytest.fixture
+def dev(monkeypatch, tmp_path):
+    """Return ports(devices, **config) -> the ports the reader would try, on a made-up /dev."""
+    (tmp_path / 'by-id').mkdir()
+
+    def ports(devices, listed=True, **config):
+        """Plug in devices {tty name: (vendor, product, serial number)}, each with its by-id link."""
+        infos = []
+        for name, (vid, pid, number) in devices.items():
+            (tmp_path / name).touch()
+            (tmp_path / 'by-id' / f'usb-{vid:04x}_{pid:04x}_{number}').symlink_to(tmp_path / name)
+            infos.append(types.SimpleNamespace(device=str(tmp_path / name), vid=vid, pid=pid, serial_number=number,
+                                               product='OpenRB-150' if vid == OPENRB[0] else 'USB Serial'))
+        monkeypatch.setattr(serial_interface, 'list_ports',
+                            types.SimpleNamespace(comports=lambda: infos) if listed else None)
+        reader = EstopSerialInterface.__new__(EstopSerialInterface)
+        reader.config = EstopSerialConfig(
+            serial_port_candidates=[f'{tmp_path}/by-id/*', f'{tmp_path}/ttyACM*'], **config)
+        ports.reader = reader
+        return [port.replace(f'{tmp_path}/', '') for port in reader._candidate_ports()]
+
+    return ports
+
+
+def test_no_port_of_another_device_is_opened(dev):
+    """
+    SAFETY: with the box and both gripper boards plugged in, only the box's ports are tried, and without it none.
+
+    Opening a gripper board's port would set its baud rate under the program that is using it.
+    """
+    grippers = {'ttyACM1': OPENRB, 'ttyACM2': (*OPENRB[:2], '77E7')}
+    assert dev(grippers) == []
+    assert dev({'ttyACM0': UNO}) == ['by-id/usb-2341_0043_5533', 'ttyACM0']
+
+
+def test_ports_that_cannot_be_looked_up_are_not_opened(dev):
+    """SAFETY: without pyserial's port list nothing tells whose a port is."""
+    assert dev({'ttyACM0': UNO, 'ttyACM1': OPENRB}, listed=False) == []
+
+
+def test_the_filter_can_name_one_box_or_be_turned_off(dev):
+    """A serial number picks one of two UNOs, a named port needs no lookup, and -1 tries everything."""
+    assert dev({'ttyACM0': UNO, 'ttyACM1': (*UNO[:2], '9999')}, serial_number='9999') == [
+        'by-id/usb-2341_0043_9999', 'ttyACM1']
+    assert dev({}, serial_port='/dev/box', listed=False) == ['/dev/box']
+    assert len(dev({'ttyACM2': OPENRB}, usb_vid=-1, usb_pid=-1)) == 6
+
+
+def test_a_box_with_another_board_is_named_as_not_opened(dev, monkeypatch):
+    """
+    SAFETY: with no UNO there the operator reads that no box was found, what was left alone and what to do.
+
+    Said once, and again only when it changes or after 10 s.
+    """
+    said = []
+    monkeypatch.setattr(serial_interface, 'serial', types.SimpleNamespace(Serial=lambda *_, **__: 1 / 0))
+    assert dev({'ttyACM0': (0x1A86, 0x7523, ''), 'ttyACM1': OPENRB}) == []
+    reader = dev.reader
+    reader.__init__(reader.config, log_error=said.append)
+    for _ in range(3):
+        reader.next_connect_try = 0.0
+        reader.tick()
+    (text,) = said
+    assert text.startswith('NO ESTOP BOX FOUND, looking for a USB device 9025:67. None is plugged in.')
+    assert 'ttyACM0 (6790:29987 USB Serial)' in text and 'ttyACM1 (12125:8706 OpenRB-150)' in text
+    assert 'set usb_vid and usb_pid' in text
+    assert reader.status(True) == (True, False)
+    reader._missing_at -= 10.0
+    reader.next_connect_try = 0.0
+    reader.tick()
+    assert len(said) == 2
+
+
+def test_a_box_that_does_not_answer_is_named_as_tried(dev, monkeypatch):
+    """A UNO that sends no estop line is named as the port without an answer, the gripper as not opened."""
+    said = []
+    monkeypatch.setattr(serial_interface, 'serial', types.SimpleNamespace(Serial=lambda *_, **__: 1 / 0))
+    dev({'ttyACM0': UNO, 'ttyACM1': OPENRB})
+    dev.reader.__init__(dev.reader.config, log_error=said.append)
+    (text,) = said
+    assert 'Without an answer: ' in text and 'usb-2341_0043_5533' in text
+    assert 'Not opened, another device: ' in text and 'ttyACM1' in text.split('Not opened')[1]
+    assert 'ttyACM0' not in text.split('Not opened')[1]

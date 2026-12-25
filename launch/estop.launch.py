@@ -19,8 +19,8 @@ def generate_launch_description():
                             "/dev/ttyUSB*",
                         ],
                         "serial_number": "",
-                        "usb_vid": -1,
-                        "usb_pid": -1,
+                        "usb_vid": 0x2341,  # Arduino UNO; -1: any
+                        "usb_pid": 0x0043,
                         "baud_rate": 115200,
                         "probe_timeout_sec": 3.0,
                         "probe_max_lines": 200,
