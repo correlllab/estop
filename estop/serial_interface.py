@@ -85,6 +85,7 @@ class EstopSerialInterface:
         self.connected_since = 0.0
         self.stale_active = False
 
+        # None: unknown. SAFETY: never to be read or published as "not pressed".
         self.triggered = None
         self._raw_triggered = True
         self._pending_state: Optional[bool] = None
@@ -106,6 +107,19 @@ class EstopSerialInterface:
 
         self._read_lines(now)
         self._update_stale(now)
+
+    def status(self, triggered_when_unplugged: bool) -> Optional[tuple]:
+        """
+        Return what to publish, (triggered, plugged_in), or None to say nothing.
+
+        SAFETY: connected, but the button's state is not known yet: say nothing, since either answer
+        may be wrong. golem_safety engages no input before its first sample.
+        """
+        if not self.plugged_in:
+            return bool(triggered_when_unplugged), False
+        if self.triggered is None:
+            return None
+        return self.triggered, True
 
     def close(self) -> None:
         self._disconnect("shutdown", warn=False)
@@ -161,6 +175,7 @@ class EstopSerialInterface:
             return
 
         for port in candidates:
+            self._forget_state()
             ser = self._open_and_probe(port)
             if ser is None:
                 continue
@@ -217,6 +232,12 @@ class EstopSerialInterface:
 
         if self.config.post_open_delay_sec > 0.0:
             time.sleep(self.config.post_open_delay_sec)
+            # SAFETY: opening the port restarts the Arduino, which is then silent for about a second.
+            # What has arrived by now was sent before that, when the button may have stood otherwise.
+            try:
+                ser.reset_input_buffer()
+            except Exception:
+                return None
         return self._probe(ser)
 
     def _probe(self, ser):
@@ -303,11 +324,17 @@ class EstopSerialInterface:
         if not self.stale_active:
             self.stale_active = True
             self.plugged_in = False
+            self._forget_state()
             self._log_warn("Serial data stale; waiting for stream recovery")
 
         reopen_timeout = self.config.stale_reopen_timeout_sec
         if reopen_timeout > 0 and age > reopen_timeout:
             self._disconnect("serial data stale too long; reopening port")
+
+    def _forget_state(self) -> None:
+        """Take the button's state as unknown until it has been read for state_debounce_sec again."""
+        self.triggered = None
+        self._pending_state = None
 
     def _apply_debounced_state(self, parsed: bool, now: float) -> None:
         # Require state to remain stable for a short window before committing.

@@ -153,21 +153,20 @@ class EstopNode(Node):
         self._serial_if.close()
 
     def _publish_tick(self) -> None:
-        effective_triggered = (
-            self._serial_if.triggered
-            if self._serial_if.plugged_in
-            else self.fail_safe_on_disconnect
-        )
+        status = self._serial_if.status(self.fail_safe_on_disconnect)
+        if status is None:
+            return
+        triggered, plugged_in = status
 
         triggered_msg = Bool()
-        triggered_msg.data = bool(effective_triggered)
+        triggered_msg.data = triggered
         self.triggered_pub.publish(triggered_msg)
 
         plugged_msg = Bool()
-        plugged_msg.data = bool(self._serial_if.plugged_in)
+        plugged_msg.data = plugged_in
         self.plugged_pub.publish(plugged_msg)
 
-        self._publish_raw_dds(effective_triggered, self._serial_if.plugged_in)
+        self._publish_raw_dds(triggered, plugged_in)
 
     def _publish_raw_dds(self, triggered: bool, plugged_in: bool) -> None:
         if self._dds_writer is None:

@@ -15,6 +15,9 @@ ROS 2 package to bridge an Arduino-based emergency stop button to:
 - Continuously attempts to connect to `/dev/ttyACM0` (configurable).
 - Parses serial lines from Arduino in format `ESTOP,0` / `ESTOP,1`.
 - Publishes status at fixed rate (`100 Hz` default) even when disconnected.
+- Publishes nothing while it is connected but has not yet read the button's state for
+  `state_debounce_sec`: after opening the port, which restarts the Arduino, that takes about 1.5 s.
+  Lines from before the restart are thrown away.
 - Applies software debounce (`state_debounce_sec=0.08` default) to suppress spurious state flip-flops.
 - `plugged_in=false` when serial cannot be opened or data goes stale.
 - Applies startup stale grace (`stale_connect_grace_sec=1.5`) to avoid false stale warnings right after connect.
@@ -98,6 +101,14 @@ If you see `package 'estop' not found`, source the workspace in the same shell y
 cd /home/humanoid/ws_ctrl
 source install/setup.bash
 ros2 pkg list | grep '^estop$'
+```
+
+## Tests
+
+The tests play the box on a scripted serial port, with no ROS and no hardware:
+
+```bash
+python3 -m pytest test
 ```
 
 ## Useful checks
