@@ -18,6 +18,9 @@ try:
 except Exception:
     list_ports = None
 
+# USB vendor and product of the Arduino UNO
+ARDUINO_UNO = (0x2341, 0x0043)
+
 
 def parse_estop_line(line: str) -> Optional[bool]:
     if line.startswith("ESTOP,"):
@@ -41,8 +44,9 @@ class EstopSerialConfig:
     serial_port: str = ""
     serial_port_candidates: list = None
     serial_number: str = ""
-    usb_vid: int = -1
-    usb_pid: int = -1
+    # An Arduino UNO's, which the box is; -1: any
+    usb_vid: int = ARDUINO_UNO[0]
+    usb_pid: int = ARDUINO_UNO[1]
     baud_rate: int = 115200
     serial_timeout_sec: float = 0.02
     probe_timeout_sec: float = 3.0
@@ -125,38 +129,60 @@ class EstopSerialInterface:
         self._disconnect("shutdown", warn=False)
 
     def _candidate_ports(self) -> list:
+        """
+        Return the ports to try, the explicit one or those of devices that match the USB filter.
+
+        SAFETY: opening a port sets its baud rate, also under a program that has it open, so a gripper
+        board opened here stops answering. A port whose device doesn't match the filter, or can't be
+        looked up, is not opened. Without any filter every port that fits the patterns is tried.
+        """
         explicit = self.config.serial_port.strip()
         if explicit and not self.config.allow_fallback_from_explicit_port:
             return [explicit]
 
         candidates = []
-        if explicit:
-            candidates.append(explicit)
-
-        if list_ports is not None:
-            try:
-                for info in list_ports.comports():
-                    if self.config.usb_vid >= 0 and info.vid != self.config.usb_vid:
-                        continue
-                    if self.config.usb_pid >= 0 and info.pid != self.config.usb_pid:
-                        continue
-                    if (
-                        self.config.serial_number
-                        and (info.serial_number or "") != self.config.serial_number
-                    ):
-                        continue
-                    if info.device:
-                        candidates.append(info.device)
-            except Exception:
-                pass
-
         for pattern in self.config.serial_port_candidates:
             candidates.extend(glob.glob(str(pattern)))
+        if self._filters_usb():
+            matching = self._matching_devices()
+            # A /dev/serial/by-id entry is a link to its device.
+            candidates = [port for port in candidates if os.path.realpath(port) in matching]
+            candidates.extend(matching)
+        if explicit:
+            candidates.append(explicit)
 
         # Prefer stable /dev/serial/by-id entries over ephemeral tty names.
         return sorted(
             set(candidates), key=lambda p: (0 if "/dev/serial/by-id/" in p else 1, p)
         )
+
+    def _filters_usb(self) -> bool:
+        """Return whether a USB vendor, product or serial number is asked for."""
+        return (
+            self.config.usb_vid >= 0
+            or self.config.usb_pid >= 0
+            or bool(self.config.serial_number)
+        )
+
+    def _matching_devices(self) -> set:
+        """Return the device paths whose USB vendor, product and serial number are the ones asked for."""
+        if list_ports is None:
+            return set()
+        try:
+            ports = list(list_ports.comports())
+        except Exception:
+            return set()
+        return {
+            info.device
+            for info in ports
+            if info.device
+            and (self.config.usb_vid < 0 or info.vid == self.config.usb_vid)
+            and (self.config.usb_pid < 0 or info.pid == self.config.usb_pid)
+            and (
+                not self.config.serial_number
+                or (info.serial_number or "") == self.config.serial_number
+            )
+        }
 
     def _connect(self, now: float) -> None:
         if serial is None:

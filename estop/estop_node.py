@@ -7,7 +7,11 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Bool
 
-from estop.serial_interface import EstopSerialConfig, EstopSerialInterface
+from estop.serial_interface import (
+    ARDUINO_UNO,
+    EstopSerialConfig,
+    EstopSerialInterface,
+)
 
 try:
     DomainParticipant = importlib.import_module("cyclonedds.domain").DomainParticipant
@@ -41,8 +45,8 @@ class EstopNode(Node):
             ["/dev/serial/by-id/*", "/dev/ttyACM*", "/dev/ttyUSB*"],
         )
         self.declare_parameter("serial_number", "")
-        self.declare_parameter("usb_vid", -1)
-        self.declare_parameter("usb_pid", -1)
+        self.declare_parameter("usb_vid", ARDUINO_UNO[0])  # -1: any
+        self.declare_parameter("usb_pid", ARDUINO_UNO[1])  # -1: any
         self.declare_parameter("baud_rate", 115200)
         self.declare_parameter("serial_timeout_sec", 0.02)
         self.declare_parameter("probe_timeout_sec", 3.0)
