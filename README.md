@@ -19,7 +19,8 @@ ROS 2 package to bridge an Arduino-based emergency stop button to:
   `state_debounce_sec`: after opening the port, which restarts the Arduino, that takes about 1.5 s.
   Lines from before the restart are thrown away.
 - Applies software debounce (`state_debounce_sec=0.08` default) to suppress spurious state flip-flops.
-- `plugged_in=false` when serial cannot be opened or data goes stale.
+- `plugged_in=false` when serial cannot be opened or data goes stale. Only a line that tells the button's
+  state counts as data: a port whose baud rate another program has changed sends garbage.
 - Applies startup stale grace (`stale_connect_grace_sec=1.5`) to avoid false stale warnings right after connect.
 - NOTE: Fail-safe mode forces `triggered=true` while disconnected.
 

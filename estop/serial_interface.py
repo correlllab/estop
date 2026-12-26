@@ -365,12 +365,14 @@ class EstopSerialInterface:
                 if not raw:
                     break
 
-                got_data = True
                 line_now = time.monotonic()
-                self.last_line_time = line_now
                 line = raw.decode("utf-8", errors="replace").strip()
                 parsed = parse_estop_line(line)
+                # SAFETY: only a line that tells the button's state is a sign of life. Another program that opens the
+                # port changes its baud rate, and the garbage that then arrives says nothing about the button.
                 if parsed is not None:
+                    got_data = True
+                    self.last_line_time = line_now
                     self._raw_triggered = parsed
                     self._apply_debounced_state(parsed, line_now)
 

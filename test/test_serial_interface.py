@@ -126,6 +126,30 @@ def test_a_box_that_comes_back_pressed_never_reads_as_clear(monkeypatch):
     assert (CLEAR, True) not in states[3:] and states[-1] == (PRESSED, True)
 
 
+def test_lines_that_cannot_be_read_are_no_sign_of_life(monkeypatch):
+    """
+    SAFETY: a box of which only garbage arrives counts as unplugged, not as clear.
+
+    Another program that opens the port changes its baud rate for everyone: the gripper's port search does. The
+    button is pressed after that and nobody can read it. Once the port has been opened anew it can be read again.
+    """
+    def garbled():
+        """Return a box whose lines are garbage from 2.2 s after opening on; the button is pressed at 2.4 s."""
+        box = FakeBox(lambda t: t > 2.4, restart=0.3)
+        read = box.readline
+
+        def readline():
+            line = read()
+            return line if time.monotonic() - box.opened < 2.2 else line and b'\xf8\x00\x9e\n'
+
+        box.readline = readline
+        return box
+
+    seen = _watch(monkeypatch, [garbled, lambda: FakeBox(PRESSED, restart=0.3)], 8.0)
+    assert [state for _, state in seen] == [None, (CLEAR, True), (True, False), None, (PRESSED, True)]
+    assert 2.2 < seen[2][0] < 2.4     # line_stale_timeout_sec after the last line, before the button is pressed
+
+
 def test_a_press_while_it_runs_is_told_within_the_debounce_time(monkeypatch):
     """SAFETY: a press in normal running is published after state_debounce_sec, and so is its release."""
     seen = _watch(monkeypatch, [lambda: FakeBox(lambda t: 1.0 < t < 1.6, restart=0.3)], 2.1)
