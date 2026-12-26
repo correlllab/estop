@@ -421,6 +421,7 @@ class EstopSerialInterface:
         """Take the button's state as unknown until it has been read for state_debounce_sec again."""
         self.triggered = None
         self._pending_state = None
+        self._half_line = b""
 
     def _apply_debounced_state(self, parsed: bool, now: float) -> None:
         # Require state to remain stable for a short window before committing.
