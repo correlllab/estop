@@ -126,6 +126,114 @@ def test_a_box_that_comes_back_pressed_never_reads_as_clear(monkeypatch):
     assert (CLEAR, True) not in states[3:] and states[-1] == (PRESSED, True)
 
 
+def test_lines_that_cannot_be_read_are_no_sign_of_life(monkeypatch):
+    """
+    SAFETY: a box of which only garbage arrives counts as unplugged, not as clear.
+
+    Another program that opens the port changes its baud rate for everyone: the gripper's port search does. The
+    button is pressed after that and nobody can read it. Once the port has been opened anew it can be read again.
+    """
+    def garbled():
+        """Return a box whose lines are garbage from 2.2 s after opening on; the button is pressed at 2.4 s."""
+        box = FakeBox(lambda t: t > 2.4, restart=0.3)
+        read = box.readline
+
+        def readline():
+            line = read()
+            return line if time.monotonic() - box.opened < 2.2 else line and b'\xf8\x00\x9e\n'
+
+        box.readline = readline
+        return box
+
+    seen = _watch(monkeypatch, [garbled, lambda: FakeBox(PRESSED, restart=0.3)], 8.0)
+    assert [state for _, state in seen] == [None, (CLEAR, True), (True, False), None, (PRESSED, True)]
+    assert 2.2 < seen[2][0] < 2.4     # line_stale_timeout_sec after the last line, before the button is pressed
+
+
+@pytest.mark.parametrize('piece', [1, 3, 6, 8])
+def test_a_line_that_comes_in_pieces_is_one_line(monkeypatch, piece):
+    """
+    SAFETY: lines that are always read in two halves keep a box alive, and its button is read.
+
+    The port is read without waiting for the end of a line, so a read in the middle of one returns its first half.
+    Taking such lines for garbage would release the motors of a standing robot. piece: characters of the first half.
+    """
+    def torn():
+        """Return a box whose every line comes as its first piece characters, then the rest."""
+        box = FakeBox(lambda t: t > 2.6, restart=0.3)
+        read, waiting, rest = box.readline, type(box).in_waiting.fget, []
+
+        def readline():
+            if rest:
+                return rest.pop()
+            line = read()
+            if not line or box.timeout:     # waits for the end of a line, as the probe does
+                return line
+            rest.append(line[piece:])
+            return line[:piece]
+
+        box.readline = readline
+        monkeypatch.setattr(FakeBox, 'in_waiting', property(lambda self: waiting(self) + len(rest)))
+        return box
+
+    seen = _watch(monkeypatch, [torn], 3.2)
+    assert [state for _, state in seen] == [None, (CLEAR, True), (PRESSED, True)]
+    assert 2.6 < seen[2][0] < 2.8
+
+
+@pytest.mark.parametrize('after', ['nothing', 'halves'])
+def test_a_half_line_is_no_sign_of_life(monkeypatch, after):
+    """
+    SAFETY: a box that stops in the middle of a line, or sends only first halves, is unplugged 0.1 s after its last whole
+    line, and the halves never join into a line that says clear.
+    """
+    box = FakeBox(CLEAR, restart=0.3)
+    read = box.readline
+
+    def readline():
+        """Return whole lines until 2.2 s after opening, then one half or halves alone."""
+        line = read()
+        if time.monotonic() - box.opened < 2.2 or not line:
+            return line
+        half = b'' if after == 'nothing' and getattr(box, 'stopped', False) else line[:6]
+        box.stopped = True
+        return half
+
+    box.readline = readline
+    seen = _watch(monkeypatch, [lambda: box], 3.2)
+    assert [state for _, state in seen] == [None, (CLEAR, True), (True, False)]
+    assert 2.25 < seen[2][0] < 2.4
+
+
+@pytest.mark.parametrize('parts, told', [
+    (['ESTOP,', 'ESTOP,0\r\n'], None),          # the end of the first line was lost
+    (['ESTOP,1', 'ESTOP,0\r\n'], None),
+    (['ESTOP,1\r', '\n', '0\r\n'], PRESSED),       # and a rest without its beginning tells nothing
+    (['ESTOP,0', '\xf8\x00\n'], None),
+    (['0\r\n'], None),
+])
+def test_halves_of_different_lines_never_say_clear(parts, told):
+    """SAFETY: what is left when characters are lost is no line, so it neither says clear nor counts as life."""
+    waiting, said = [part.encode('latin-1') for part in parts], []
+
+    class Port:
+        """Give one part at each read."""
+
+        in_waiting = property(lambda self: len(waiting))
+
+        def readline(self):
+            """Return the next part."""
+            return waiting.pop(0)
+
+    reader = EstopSerialInterface.__new__(EstopSerialInterface)
+    reader._serial = Port()
+    reader._half_line, reader.stale_active, reader.last_line_time = b'', False, 0.0
+    reader._apply_debounced_state = lambda parsed, now: said.append(parsed)
+    reader._read_lines(1.0)
+    assert said == ([] if told is None else [told])
+    assert (reader.last_line_time > 0.0) == (told is not None)
+
+
 def test_a_press_while_it_runs_is_told_within_the_debounce_time(monkeypatch):
     """SAFETY: a press in normal running is published after state_debounce_sec, and so is its release."""
     seen = _watch(monkeypatch, [lambda: FakeBox(lambda t: 1.0 < t < 1.6, restart=0.3)], 2.1)

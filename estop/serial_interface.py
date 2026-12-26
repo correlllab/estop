@@ -27,6 +27,9 @@ def _usb_id(vid: Optional[int], pid: Optional[int]) -> str:
     return ":".join("any" if part is None or part < 0 else str(part) for part in (vid, pid))
 
 
+MAX_LINE = 200   # bytes: more without a line's end is garbage, of which only the last are kept
+
+
 def parse_estop_line(line: str) -> Optional[bool]:
     if line.startswith("ESTOP,"):
         value = line.split(",", 1)[1].strip()
@@ -88,6 +91,7 @@ class EstopSerialInterface:
         self._log_error = log_error
 
         self._serial = None
+        self._half_line = b""   # what has arrived of a line without its end
         self.connected_port = ""
         self.next_connect_try = 0.0
         self.last_line_time = 0.0
@@ -215,6 +219,7 @@ class EstopSerialInterface:
                 continue
 
             self._serial = ser
+            self._half_line = b""
             try:
                 # Use non-blocking reads during steady-state operation so the ROS
                 # executor can honor higher publish rates.
@@ -365,12 +370,21 @@ class EstopSerialInterface:
                 if not raw:
                     break
 
-                got_data = True
+                # SAFETY: a read in the middle of a line returns its first half. It is kept for the rest: thrown away,
+                # a few such lines in a row would look like a silent box and release the motors.
+                raw = self._half_line + raw
+                self._half_line = b"" if raw.endswith(b"\n") else raw[-MAX_LINE:]
+                if self._half_line:
+                    continue
+
                 line_now = time.monotonic()
-                self.last_line_time = line_now
                 line = raw.decode("utf-8", errors="replace").strip()
                 parsed = parse_estop_line(line)
+                # SAFETY: only a line that tells the button's state is a sign of life. Another program that opens the
+                # port changes its baud rate, and the garbage that then arrives says nothing about the button.
                 if parsed is not None:
+                    got_data = True
+                    self.last_line_time = line_now
                     self._raw_triggered = parsed
                     self._apply_debounced_state(parsed, line_now)
 
@@ -407,6 +421,7 @@ class EstopSerialInterface:
         """Take the button's state as unknown until it has been read for state_debounce_sec again."""
         self.triggered = None
         self._pending_state = None
+        self._half_line = b""
 
     def _apply_debounced_state(self, parsed: bool, now: float) -> None:
         # Require state to remain stable for a short window before committing.

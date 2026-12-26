@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass
 
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from std_msgs.msg import Bool
 
@@ -119,8 +120,13 @@ class EstopNode(Node):
         self._dds_writer = None
         self._init_raw_dds()
 
-        self.create_timer(0.01, self._io_tick)
-        self.create_timer(1.0 / max(1.0, self.publish_rate_hz), self._publish_tick)
+        # SAFETY: on the wall clock these timers would pause while a clock that was set back catches up, and with them
+        # the button. In a simulation they stay on /clock: a sim's node started on the real robot's domain by mistake
+        # is then silent, instead of telling that robot that its button is pressed.
+        sim = bool(self.get_parameter("use_sim_time").value)
+        clock = self.get_clock() if sim else Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(0.01, self._io_tick, clock=clock)
+        self.create_timer(1.0 / max(1.0, self.publish_rate_hz), self._publish_tick, clock=clock)
 
         serial_port_label = serial_cfg.serial_port or "AUTO"
         self.get_logger().info(
