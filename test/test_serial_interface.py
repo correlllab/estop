@@ -150,6 +150,37 @@ def test_lines_that_cannot_be_read_are_no_sign_of_life(monkeypatch):
     assert 2.2 < seen[2][0] < 2.4     # line_stale_timeout_sec after the last line, before the button is pressed
 
 
+@pytest.mark.parametrize('piece', [1, 3, 6, 8])
+def test_a_line_that_comes_in_pieces_is_one_line(monkeypatch, piece):
+    """
+    SAFETY: lines that are always read in two halves keep a box alive, and its button is read.
+
+    The port is read without waiting for the end of a line, so a read in the middle of one returns its first half.
+    Taking such lines for garbage would release the motors of a standing robot. piece: characters of the first half.
+    """
+    def torn():
+        """Return a box whose every line comes as its first piece characters, then the rest."""
+        box = FakeBox(lambda t: t > 2.6, restart=0.3)
+        read, waiting, rest = box.readline, type(box).in_waiting.fget, []
+
+        def readline():
+            if rest:
+                return rest.pop()
+            line = read()
+            if not line or box.timeout:     # waits for the end of a line, as the probe does
+                return line
+            rest.append(line[piece:])
+            return line[:piece]
+
+        box.readline = readline
+        monkeypatch.setattr(FakeBox, 'in_waiting', property(lambda self: waiting(self) + len(rest)))
+        return box
+
+    seen = _watch(monkeypatch, [torn], 3.2)
+    assert [state for _, state in seen] == [None, (CLEAR, True), (PRESSED, True)]
+    assert 2.6 < seen[2][0] < 2.8
+
+
 def test_a_press_while_it_runs_is_told_within_the_debounce_time(monkeypatch):
     """SAFETY: a press in normal running is published after state_debounce_sec, and so is its release."""
     seen = _watch(monkeypatch, [lambda: FakeBox(lambda t: 1.0 < t < 1.6, restart=0.3)], 2.1)

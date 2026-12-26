@@ -27,6 +27,9 @@ def _usb_id(vid: Optional[int], pid: Optional[int]) -> str:
     return ":".join("any" if part is None or part < 0 else str(part) for part in (vid, pid))
 
 
+MAX_LINE = 200   # bytes: more without a line's end is garbage, of which only the last are kept
+
+
 def parse_estop_line(line: str) -> Optional[bool]:
     if line.startswith("ESTOP,"):
         value = line.split(",", 1)[1].strip()
@@ -88,6 +91,7 @@ class EstopSerialInterface:
         self._log_error = log_error
 
         self._serial = None
+        self._half_line = b""   # what has arrived of a line without its end
         self.connected_port = ""
         self.next_connect_try = 0.0
         self.last_line_time = 0.0
@@ -215,6 +219,7 @@ class EstopSerialInterface:
                 continue
 
             self._serial = ser
+            self._half_line = b""
             try:
                 # Use non-blocking reads during steady-state operation so the ROS
                 # executor can honor higher publish rates.
@@ -364,6 +369,13 @@ class EstopSerialInterface:
                 raw = self._serial.readline()
                 if not raw:
                     break
+
+                # SAFETY: a read in the middle of a line returns its first half. It is kept for the rest: thrown away,
+                # a few such lines in a row would look like a silent box and release the motors.
+                raw = self._half_line + raw
+                self._half_line = b"" if raw.endswith(b"\n") else raw[-MAX_LINE:]
+                if self._half_line:
+                    continue
 
                 line_now = time.monotonic()
                 line = raw.decode("utf-8", errors="replace").strip()
